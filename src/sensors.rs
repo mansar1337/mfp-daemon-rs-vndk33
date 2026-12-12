@@ -416,6 +416,7 @@ impl FodSensorMonitor {
     }
 }
 
+
 /// FodSensorCallbackFunction(key, event, cookie): stores data[0] when the
 /// monitor is enabled. Matches the (int, Event const&, void*) signature
 /// used for table callbacks.

@@ -196,9 +196,26 @@ remove the module and reboot
   211 (fpType)→[272] (bit8 FOD color | bit4 LocalHBM — the
   daemon-side equivalent of patching SystemUI's `isLocalHBM()` to
   true; the module overlays the VINTF fragment SF/framework need
-  to discover it). Bit2 ("hardware dimlayer") must stay clear:
+  to discover it). AOD panel features (7/8/30) are answered by the
+  same stub and SET 7 writes the Xiaomi `doze_brightness` node
+  (armed at daemon start and kept armed by a guard thread, since
+  the driver clears it on screen power transitions) — the Xiaomi
+  equivalent of the reference /dev/oplus_display AOD ioctls.
+  Bit2 ("hardware dimlayer") must stay clear:
   claiming it reroutes FPPRESS away from SurfaceFlinger and
   disables SF dimming, lighting a white ball at the sensor.
+  Single tap anywhere while suspended does not wake the icon on
+  this panel (touch firmware lacks single-click gesture; double
+  tap and FOD-area touches wake as usual).
+  Double-tap-to-wake is served by a minimal
+  `vendor.oplus.hardware.touch.IOplusTouch` AIDL stub in the same
+  process (libbinder_ndk): the ColorOS stack's
+  `touchWriteNodeFile(flag=1)` enables Xiaomi TouchFeature mode 14
+  in the touch firmware, and node-support queries answer positive.
+  AOD secure-settings gates (panoramic/workshop/media/sub-display
+  AOD modes) are applied by the module's `boot-completed.sh`:
+  capability keys forced every boot, user-preference keys only
+  when absent so Settings choices survive.
 - `tools/rawget.c` — raw-binder diagnostic client
   (get/list/enumerate/preauth/auth against a live daemon).
 - `.cargo/config.toml` — cross linker and NDK sysroot (API 33).

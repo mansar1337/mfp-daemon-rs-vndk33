@@ -22,9 +22,23 @@
 //!   - 12 HBM: tracked no-op. Forwarding to the SET_LOCAL_HBM ioctl
 //!     lit a bright white circle whenever SF/framework asserted HBM
 //!     for the icon; capture HBM is driven by FodEngineCore itself.
-//!   - 13/14 DimAlpha/DimDCAlpha, 22 DimlayHBM, 23 DimlayerBLEN,
-//!     28 FPPRESS: tracked state (SF's dim layer is compositor-side;
-//!     there is no Xiaomi kernel dim-alpha node to forward to).
+//!   - 13/14 DimAlpha/DimDCAlpha, 23 DimlayerBLEN: tracked state
+//!     (SF's dim layer is compositor-side; no Xiaomi kernel
+//!     dim-alpha node to forward to).
+//!   - 22 DimlayHBM / 28 FPPRESS: tracked no-ops. They must NOT
+//!     drive the disp_param local_hbm[09] toggle: SystemUI/SF send
+//!     them with highlight semantics (off while the enroll UI shows
+//!     its scanning status), which would kill the touch-driven
+//!     highlight ~30ms after every finger down. The toggle is
+//!     owned solely by the FodEngineCore dispatcher (finger
+//!     down/up), matching the HyperOS framework behavior.
+//!   - AOD (7/214 PanelAod, 8+30 ULPS): the reference drives these via
+//!     /dev/oplus_display ioctls (AOD nr8/9, ULPS nr51/52); the Xiaomi
+//!     equivalent is the mi_display doze_brightness node. GET 7/214
+//!     return the tracked AOD level, GET 8/30 report ULPS [1], SET 7
+//!     writes the level to doze_brightness (1 = lit in doze).
+//!     SET 184 is AodArea on the reference (accepted no-op here);
+//!     217 LongruiAOD targets a different panel vendor (no-op).
 //!   - 184 CabcStatus / 194 DynamicTE / 201 PWMPulse / 212 CwbSupport:
 //!     stateless [0] (unsupported on this panel, matching the Xiaomi
 //!     DisplayFeature HAL behaviour).
@@ -40,6 +54,7 @@ struct PanelState {
     dimlay_hbm: u32,
     dimlayer_blen: u32,
     fppress: u32,
+    aod: u32,
 }
 
 static STATE: Mutex<PanelState> = Mutex::new(PanelState {
@@ -49,6 +64,7 @@ static STATE: Mutex<PanelState> = Mutex::new(PanelState {
     dimlay_hbm: 0,
     dimlayer_blen: 0,
     fppress: 0,
+    aod: 0,
 });
 
 /// `getDisplayPanelFeatureValue(id)` -> (ret, values).
@@ -63,6 +79,10 @@ pub fn get(id: i32) -> (i32, Vec<u32>) {
         22 => (0, vec![st.dimlay_hbm]),
         23 => (0, vec![st.dimlayer_blen]),
         20 => (0, vec![0]), // CloseBLFlag: false
+        7 | 214 => (0, vec![st.aod]), // AOD level (tracked from SET 7)
+        8 | 30 => (0, vec![1]), // UltraLowPowerAOD: supported
+        213 => (0, vec![0]), // FakeAOD: not fake
+        217 => (0, vec![0]), // LongruiAOD: not a Longrui panel
         184 | 194 | 201 | 212 => (0, vec![0]),
         _ => (-1, vec![0]),
     }
@@ -87,6 +107,8 @@ pub fn set(id: i32, values: &[u32]) -> i32 {
             0
         }
         22 => {
+            // Tracked only (see module doc): driving disp_param
+            // from here races the touch-driven highlight.
             STATE.lock().unwrap().dimlay_hbm = v0;
             0
         }
@@ -98,6 +120,26 @@ pub fn set(id: i32, values: &[u32]) -> i32 {
             STATE.lock().unwrap().fppress = v0;
             0
         }
+        7 => {
+            // AOD on/off level -> Xiaomi doze_brightness node. The
+            // node is the panel capability gate (1 = doze lit), not
+            // the AOD state itself (SF power modes drive that), so
+            // never write 0 here — again, see DisplayFeatureCtl::init.
+            STATE.lock().unwrap().aod = v0;
+            let level = if v0 == 0 { 1 } else { v0 };
+            crate::display::DisplayFeatureCtl::get_instance().set_doze_brightness(level);
+            0
+        }
+        30 => {
+            // UltraLowPowerAOD on: ensure the doze panel gate is lit.
+            if v0 != 0 {
+                crate::display::DisplayFeatureCtl::get_instance().set_doze_brightness(1);
+            }
+            0
+        }
+        // MaxBrightness (8), AodArea (184 in the accepted list below),
+        // LongruiAOD (217), FakeAOD (213): accepted no-ops here.
+        8 | 213 | 217 => 0,
         // Accepted no-ops (SF/framework call these; no Xiaomi equivalent).
         4 | 35 | 65 | 66 | 184 | 185 | 194 | 201 | 215 => 0,
         _ => -1,
@@ -180,6 +222,8 @@ mod tests {
         // 272 = bit8 (FOD color) | bit4 (LocalHBM), no bit2 (HW dimlayer).
         assert_eq!(get(211), (0, vec![272]));
         assert_eq!(get(212), (0, vec![0]));
+        assert_eq!(get(8), (0, vec![1]));
+        assert_eq!(get(30), (0, vec![1]));
         assert_eq!(get(9999), (-1, vec![0]));
         assert_eq!(get(260), (-1, vec![0]));
     }
@@ -190,12 +234,17 @@ mod tests {
         assert_eq!(get(13), (0, vec![180]));
         assert_eq!(set(22, &[1]), 0);
         assert_eq!(get(22), (0, vec![1]));
+        assert_eq!(get(217), (0, vec![0]));
         assert_eq!(set(9999, &[1]), -1);
         assert_eq!(set(28, &[1]), 0);
         // HBM from SF/framework: accepted and tracked, but must not
         // reach the panel (no SET_LOCAL_HBM forwarding).
         assert_eq!(set(12, &[3]), 0);
         assert_eq!(get(12), (0, vec![3]));
+        // AOD level tracked (node write fails harmlessly on host).
+        assert_eq!(set(7, &[1]), 0);
+        assert_eq!(get(7), (0, vec![1]));
+        assert_eq!(get(214), (0, vec![1]));
     }
 
     #[test]
