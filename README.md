@@ -174,11 +174,31 @@ remove the module and reboot
   Verified on a ColorOS 17 (OPlus) DSU system image over the stock
   vermeer vendor: enroll (including a second fingerprint without a
   daemon restart), authenticate and the UDFPS touch animation work.
-  Known cosmetic limitation: on the idle lockscreen the ColorOS
-  display/IRIS highlight stack (Pixelworks feature absent on this
-  panel) slightly shifts colors until the finger touches; capture
-  and post-unlock colors are normal. This is in the system/display
-  stack, not the fingerprint HAL.
+  Color/highlight path (reverse-engineered from the ColorOS
+  SystemUI/SurfaceFlinger and the reference panel HAL): while the
+  UDFPS icon is highlighted, SystemUI's `OnScreenHighLightControl`
+  forces `Settings.Secure oplus_customize_color_mode=0` (shifted
+  colors: brighter wallpaper, dimmer clock) unless panel feature
+  179 reports calibrate support or
+  `ro.oplus.display.colormode.systemui_disable_switch=1` — the
+  module sets that prop (and its iris counterpart) in
+  `post-fs-data.sh`. Fingerprint operation itself uses the
+  daemon's original FodEngineCore logic (gxzwAnim/fpState
+  conditions at operation start/end, capture LocalHBM on finger
+  down/up via the dispatcher), plus the one porter piece that
+  proved necessary there: the `disp_param local_hbm[09]` toggle
+  written on every touch (without it only the first enroll
+  capture is visible on the panel). The other porter hooks
+  (per-touch fpState, TouchFeature start/stop) were tried and
+  reverted — per-touch fpState=0 disabled the touch area after
+  the first enroll touch. The daemon registers only a
+  minimal `IDisplayPanelFeature` stub answering 179→[1] and
+  211 (fpType)→[272] (bit8 FOD color | bit4 LocalHBM — the
+  daemon-side equivalent of patching SystemUI's `isLocalHBM()` to
+  true; the module overlays the VINTF fragment SF/framework need
+  to discover it). Bit2 ("hardware dimlayer") must stay clear:
+  claiming it reroutes FPPRESS away from SurfaceFlinger and
+  disables SF dimming, lighting a white ball at the sensor.
 - `tools/rawget.c` — raw-binder diagnostic client
   (get/list/enumerate/preauth/auth against a live daemon).
 - `.cargo/config.toml` — cross linker and NDK sysroot (API 33).

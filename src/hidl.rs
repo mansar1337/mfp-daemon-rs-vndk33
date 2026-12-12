@@ -227,6 +227,11 @@ impl RpcRuntime for AndroidRuntime {
         // ColorOS framework still reaches the node via castFrom() on the
         // android binder, so failure here is not fatal.
         let _ = register("vendor.oplus.hardware.biometrics.fingerprint@2.1::IBiometricsFingerprint");
+        // Best-effort stub for the OPlus display panel feature service:
+        // without it ColorOS cannot query FOD color-calibration support
+        // and forces the lockscreen color mode, shifting colors. Denied
+        // by hwservicemanager on firmwares without the SEPolicy entry.
+        let _ = register("vendor.oplus.hardware.displaypanelfeature@1.0::IDisplayPanelFeature");
         rc
     }
     fn register_xiaomi_service(&self) -> i32 {
